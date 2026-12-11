@@ -79,7 +79,13 @@
     try { return tolerantJson(d.text); } catch (e) { throw { code: 'invalid_json', message: 'bad json', text: d.text }; }
   };
   sample.limits = async function () {
-    return { maxPromptBytes: 30000, images: { maxCount: MAX_IMAGES, maxInputBytes: 20000000, mediaTypes: ['image/jpeg', 'image/png', 'image/webp'] } };
+    var lim = { maxPromptBytes: 30000 };
+    try {                                   // the server says whether a vision model is configured
+      var r = await fetch('/api/claude');
+      var d = r.ok ? await r.json() : null;
+      if (d && d.vision) lim.images = { maxCount: MAX_IMAGES, maxInputBytes: 20000000, mediaTypes: ['image/jpeg', 'image/png', 'image/webp'] };
+    } catch (e) {}
+    return lim;
   };
 
   function makeDictation() {

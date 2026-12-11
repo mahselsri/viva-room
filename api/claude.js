@@ -1,11 +1,11 @@
 // Vercel serverless function: the only place that holds your Groq API key.
 // Needs one environment variable: GROQ_API_KEY.
-// Optional: GROQ_MODEL (text), GROQ_VISION_MODEL (handwritten photos).
+// Optional: GROQ_MODEL (text, default openai/gpt-oss-120b).
+//           GROQ_VISION_MODEL (turns on handwritten photo answers; leave it unset and photos stay switched off).
 // The file is still called claude.js so the page does not change; it talks to Groq's OpenAI-compatible API.
 
 const ENDPOINT = 'https://api.groq.com/openai/v1/chat/completions';
-const TEXT_MODEL = 'llama-3.3-70b-versatile';
-const VISION_MODEL = 'qwen/qwen3.8-27b';   // preview model on Groq; override with GROQ_VISION_MODEL if it is retired
+const TEXT_MODEL = 'openai/gpt-oss-120b';
 
 const MAX_PROMPT = 30000;          // characters
 const MAX_IMAGES = 3;
@@ -40,9 +40,10 @@ function ask(key, payload) {
 
 module.exports = async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
+  if (req.method === 'GET') return res.status(200).json({ vision: !!process.env.GROQ_VISION_MODEL });
   if (req.method !== 'POST') {
-    res.setHeader('Allow', 'POST');
-    return res.status(405).json({ error: 'POST only' });
+    res.setHeader('Allow', 'GET, POST');
+    return res.status(405).json({ error: 'GET or POST only' });
   }
   const key = process.env.GROQ_API_KEY;
   if (!key) return res.status(500).json({ error: 'GROQ_API_KEY is not set on the server' });
@@ -57,6 +58,7 @@ module.exports = async function handler(req, res) {
 
   const images = Array.isArray(body.images) ? body.images : [];
   if (images.length > MAX_IMAGES) return res.status(400).json({ error: 'too many images' });
+  if (images.length && !process.env.GROQ_VISION_MODEL) return res.status(400).json({ error: 'photo answers are not enabled' });
   const parts = [{ type: 'text', text: prompt }];
   let total = 0;
   for (const img of images) {
@@ -71,15 +73,17 @@ module.exports = async function handler(req, res) {
 
   const hasImages = images.length > 0;
   const payload = {
-    model: hasImages ? (process.env.GROQ_VISION_MODEL || VISION_MODEL) : (process.env.GROQ_MODEL || TEXT_MODEL),
+    model: hasImages ? process.env.GROQ_VISION_MODEL : (process.env.GROQ_MODEL || TEXT_MODEL),
     temperature: 0.3,
-    max_completion_tokens: 2500,
+    max_completion_tokens: 6000,        // gpt-oss counts its reasoning tokens inside this budget
     response_format: { type: 'json_object' },
     messages: [
       { role: 'system', content: SYSTEM },
       { role: 'user', content: hasImages ? parts : prompt }
     ]
   };
+
+  if (/^openai\/gpt-oss/.test(payload.model)) payload.reasoning_effort = 'low';
 
   let up;
   try {
@@ -92,7 +96,9 @@ module.exports = async function handler(req, res) {
     return res.status(504).json({ error: 'the model took too long' });
   }
   if (!up.ok) {
-    console.error('groq status', up.status);
+    let detail = '';
+    try { detail = (await up.text()).slice(0, 300); } catch (e) {}
+    console.error('groq status', up.status, 'model', payload.model, detail);   // visible in Vercel, Logs
     return res.status(up.status === 429 ? 429 : 502).json({ error: 'upstream error' });
   }
   const data = await up.json();
